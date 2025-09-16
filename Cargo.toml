@@ -1,0 +1,17 @@
+[package]
+name = "net-benchmark"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+tokio = { version = "1.47.1", features = ["full"] }
+async-std = "1.13.1"
+smol = "2.0.2"
+clap = { version = "4.5.47", features = ["derive"] }
+
+[profile.release]
+debug=true
+lto="fat"
+codegen-units=1
+opt-level=3
+panic="abort"
