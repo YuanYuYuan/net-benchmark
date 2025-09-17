@@ -45,7 +45,7 @@ struct Args {
     #[clap(long, default_value = "tokio")]
     backend: String,
 
-    #[clap(long, short = 'a', help = "Local bind address")]
+    #[clap(long, short = 'a', help = "common address")]
     address: SocketAddr,
 
     #[clap(long, short = 's', help = "Payload size in bytes")]
@@ -53,10 +53,10 @@ struct Args {
 
     #[clap(
         long,
-        short = 'r',
-        help = "Remote address (required for UDP ping mode)"
+        short = 'l',
+        help = "local address (required for UDP ping mode)"
     )]
-    remote: Option<SocketAddr>,
+    local: Option<SocketAddr>,
 
     #[clap(
         long,
@@ -70,12 +70,13 @@ struct Args {
         short,
         long,
         help = "Duration in seconds (ping mode only)",
-        default_value = "60"
+        default_value = "5"
     )]
     duration: u64,
 
     #[clap(short, long, help = "Output CSV format")]
     csv: bool,
+
 }
 
 #[derive(clap::ValueEnum, Clone, Debug)]
@@ -186,14 +187,14 @@ mod tokio_impl {
 
     pub async fn udp_ping(
         address: SocketAddr,
-        remote: SocketAddr,
+        local: SocketAddr,
         size: usize,
         interval: f64,
         csv: bool,
         flag: Arc<AtomicBool>,
         backend: &str,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let socket = Arc::new(UdpSocket::bind(address).await?);
+        let socket = Arc::new(UdpSocket::bind(local).await?);
         let mut count: u64 = 0;
         let mut payload = vec![0u8; size];
         let mut samples = Vec::with_capacity(MAX_SAMPLES);
@@ -203,7 +204,7 @@ mod tokio_impl {
             payload[0..8].copy_from_slice(&count_bytes);
             let now = Instant::now();
 
-            socket.send_to(&payload, remote).await?;
+            socket.send_to(&payload, address).await?;
             udp_read_exact(&socket, &mut payload).await?;
             let elapsed = now.elapsed();
             samples.push(elapsed);
@@ -314,14 +315,14 @@ mod async_std_impl {
 
     pub async fn udp_ping(
         address: SocketAddr,
-        remote: SocketAddr,
+        local: SocketAddr,
         size: usize,
         interval: f64,
         csv: bool,
         flag: Arc<AtomicBool>,
         backend: &str,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let socket = Arc::new(UdpSocket::bind(address).await?);
+        let socket = Arc::new(UdpSocket::bind(local).await?);
         let mut count: u64 = 0;
         let mut payload = vec![0u8; size];
         let mut samples = Vec::with_capacity(MAX_SAMPLES);
@@ -331,7 +332,7 @@ mod async_std_impl {
             payload[0..8].copy_from_slice(&count_bytes);
             let now = Instant::now();
 
-            socket.send_to(&payload, remote).await?;
+            socket.send_to(&payload, address).await?;
             udp_read_exact(&socket, &mut payload).await?;
             let elapsed = now.elapsed();
             samples.push(elapsed);
@@ -441,14 +442,14 @@ mod smol_impl {
 
     pub async fn udp_ping(
         address: SocketAddr,
-        remote: SocketAddr,
+        local: SocketAddr,
         size: usize,
         interval: f64,
         csv: bool,
         flag: Arc<AtomicBool>,
         backend: &str,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let socket = Arc::new(UdpSocket::bind(address).await?);
+        let socket = Arc::new(UdpSocket::bind(local).await?);
         let mut count: u64 = 0;
         let mut payload = vec![0u8; size];
         let mut samples = Vec::with_capacity(MAX_SAMPLES);
@@ -458,7 +459,7 @@ mod smol_impl {
             payload[0..8].copy_from_slice(&count_bytes);
             let now = Instant::now();
 
-            socket.send_to(&payload, remote).await?;
+            socket.send_to(&payload, address).await?;
             udp_read_exact(&socket, &mut payload).await?;
             let elapsed = now.elapsed();
             samples.push(elapsed);
@@ -571,14 +572,14 @@ mod std_impl {
 
     pub fn udp_ping(
         address: SocketAddr,
-        remote: SocketAddr,
+        local: SocketAddr,
         size: usize,
         interval: f64,
         csv: bool,
         flag: Arc<AtomicBool>,
         backend: &str,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let socket = UdpSocket::bind(address)?;
+        let socket = UdpSocket::bind(local)?;
         let mut count: u64 = 0;
         let mut payload = vec![0u8; size];
         let mut samples = Vec::with_capacity(MAX_SAMPLES);
@@ -588,7 +589,7 @@ mod std_impl {
             payload[0..8].copy_from_slice(&count_bytes);
             let now = Instant::now();
 
-            socket.send_to(&payload, remote)?;
+            socket.send_to(&payload, address)?;
             udp_read_exact(&socket, &mut payload)?;
             let elapsed = now.elapsed();
             samples.push(elapsed);
@@ -610,14 +611,14 @@ fn main() {
     // Validate arguments based on mode and protocol
     match (&args.mode, &args.protocol) {
         (Mode::Ping, Protocol::Udp) => {
-            if args.remote.is_none() {
-                eprintln!("UDP ping mode requires remote address");
+            if args.local.is_none() {
+                eprintln!("UDP ping mode requires local address");
                 std::process::exit(1);
             }
         }
         (Mode::Pong, _) => {
-            if args.remote.is_some() {
-                eprintln!("Pong mode does not use remote address");
+            if args.local.is_some() {
+                eprintln!("Pong mode does not use local address");
             }
         }
         _ => {}
@@ -676,7 +677,7 @@ fn run_tokio(args: Args, flag: Arc<AtomicBool>) {
                 (Mode::Ping, Protocol::Udp) => {
                     let duration = args.duration;
                     let interval = args.interval;
-                    let remote = args.remote.unwrap();
+                    let local = args.local.unwrap();
 
                     // Start timer task
                     let timer_flag = flag.clone();
@@ -687,7 +688,7 @@ fn run_tokio(args: Args, flag: Arc<AtomicBool>) {
 
                     tokio_impl::udp_ping(
                         args.address,
-                        remote,
+                        local,
                         args.size,
                         interval,
                         args.csv,
@@ -739,7 +740,7 @@ fn run_async_std(args: Args, flag: Arc<AtomicBool>) {
             (Mode::Ping, Protocol::Udp) => {
                 let duration = args.duration;
                 let interval = args.interval;
-                let remote = args.remote.unwrap();
+                let local = args.local.unwrap();
 
                 // Start timer task
                 let timer_flag = flag.clone();
@@ -750,7 +751,7 @@ fn run_async_std(args: Args, flag: Arc<AtomicBool>) {
 
                 async_std_impl::udp_ping(
                     args.address,
-                    remote,
+                    local,
                     args.size,
                     interval,
                     args.csv,
@@ -799,7 +800,7 @@ fn run_smol(args: Args, flag: Arc<AtomicBool>) {
             (Mode::Ping, Protocol::Udp) => {
                 let duration = args.duration;
                 let interval = args.interval;
-                let remote = args.remote.unwrap();
+                let local = args.local.unwrap();
 
                 // Start timer task
                 let timer_flag = flag.clone();
@@ -811,7 +812,7 @@ fn run_smol(args: Args, flag: Arc<AtomicBool>) {
 
                 smol_impl::udp_ping(
                     args.address,
-                    remote,
+                    local,
                     args.size,
                     interval,
                     args.csv,
@@ -857,7 +858,7 @@ fn run_std(args: Args, flag: Arc<AtomicBool>) {
         (Mode::Ping, Protocol::Udp) => {
             let duration = args.duration;
             let interval = args.interval;
-            let remote = args.remote.unwrap();
+            let local = args.local.unwrap();
 
             // Start timer thread
             let timer_flag = flag.clone();
@@ -868,7 +869,7 @@ fn run_std(args: Args, flag: Arc<AtomicBool>) {
 
             std_impl::udp_ping(
                 args.address,
-                remote,
+                local,
                 args.size,
                 interval,
                 args.csv,

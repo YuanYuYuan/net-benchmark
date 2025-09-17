@@ -1,138 +1,152 @@
 #!/usr/bin/env python3
 import pandas as pd
 import plotly.express as px
+import plotly.graph_objects as go
+from plotly.subplots import make_subplots
 from pathlib import Path
 import argparse
 
-def read_csv_files(data_dir):
-    """Read all CSV files from the directory and combine them"""
-    all_data = []
-
-    for file_path in Path(data_dir).glob('*.csv'):
-        df = pd.read_csv(file_path, names=['framework', 'transport', 'test', 'tasks', 'rate', 'payload', 'value', 'unit'])
-        all_data.append(df)
-
-    if not all_data:
-        raise ValueError(f"No CSV files found in {data_dir}")
-
-    return pd.concat(all_data, ignore_index=True)
-
-def convert_to_seconds(df):
-    """Convert values to seconds based on unit"""
-    def convert_value(row):
-        value, unit = row['value'], row['unit']
-        if unit == 's':
-            return value
-        elif unit == 'ms':
-            return value / 1000
-        elif unit == 'us':
-            return value / 1000000
-        elif unit == 'ns':
-            return value / 1000000000
-        return value
-
-    df['value_seconds'] = df.apply(convert_value, axis=1)
+def read_csv_files(csv_file):
+    """Read the aggregated CSV file with percentile data"""
+    df = pd.read_csv(csv_file)
     return df
 
-def rate_to_label(rate):
-    """Convert rate to human-readable label"""
-    if rate == 0:
-        return "Inf Hz"
-    elif rate == 0.1:
+def convert_to_microseconds(df):
+    """Convert nanosecond percentile values to microseconds"""
+    percentile_cols = ['p01', 'p05', 'p50', 'p95', 'p99']
+    for col in percentile_cols:
+        df[f'{col}_us'] = df[col] / 1000  # Convert ns to μs
+    return df
+
+def interval_to_label(interval):
+    """Convert interval to human-readable frequency label"""
+    if interval == 0:
+        return "Max Rate"
+    elif interval == 0.1:
         return "10 Hz"
-    elif rate == 0.01:
+    elif interval == 0.01:
         return "100 Hz"
-    elif rate == 0.001:
+    elif interval == 0.001:
         return "1 KHz"
-    elif rate == 0.0001:
+    elif interval == 0.0001:
         return "10 KHz"
-    elif rate == 0.00001:
-        return "100 KHz"
-    elif rate == 0.000001:
-        return "1 MHz"
     else:
-        return f"{1/rate:.0f} Hz" if rate > 0 else "Inf Hz"
+        return f"{1/interval:.0f} Hz" if interval > 0 else "Max Rate"
 
-def compute_p50_by_framework_and_rate(df):
-    """Compute p50 (median) for each framework and rate combination"""
-    p50_data = df.groupby(['framework', 'rate', 'payload'])['value_seconds'].median().reset_index()
-    p50_data['rate_label'] = p50_data['rate'].apply(rate_to_label)
-    # Convert to microseconds for plotting
-    p50_data['value_microseconds'] = p50_data['value_seconds'] * 1_000_000
-    return p50_data
+def create_plot_data(df, protocol, percentile):
+    """Create plot data for a specific protocol and percentile"""
+    protocol_data = df[df['protocol'] == protocol].copy()
+    protocol_data['interval_label'] = protocol_data['interval'].apply(interval_to_label)
+    return protocol_data
 
-def create_comparison_plot(p50_data, output_file):
-    """Create a line plot with rate on x-axis and median RTT on y-axis"""
+def create_combined_plot(df):
+    """Create a single figure with 6 subplots for [tcp, udp] x [p05, p50, p95]"""
 
-    # Get payload size for title
-    payload_size = p50_data['payload'].iloc[0] if len(p50_data) > 0 else 64
+    protocols = ['tcp', 'udp']
+    percentiles = ['p05', 'p50', 'p95']
 
-    fig = px.line(
-        p50_data,
-        x='rate_label',
-        y='value_microseconds',
-        color='framework',
-        title=f'{payload_size} bytes RTT (μs)',
-        labels={'value_microseconds': 'RTT P50 (μs)', 'rate_label': 'Rate'},
-        markers=True
+    # Create subplots with 2 rows (tcp, udp) and 3 columns (p05, p50, p95)
+    fig = make_subplots(
+        rows=2, cols=3,
+        subplot_titles=[f'{protocol.upper()} {percentile.upper()}'
+                       for protocol in protocols
+                       for percentile in percentiles],
+        vertical_spacing=0.08,
+        horizontal_spacing=0.06
     )
 
-    # Sort x-axis by rate value (not label)
-    rate_order = p50_data.sort_values('rate', ascending=False)['rate_label'].unique()
-    fig.update_xaxes(categoryorder='array', categoryarray=rate_order)
+    # Color map for backends
+    colors = {
+        'async-std': '#1f77b4',
+        'smol': '#ff7f0e',
+        'std': '#2ca02c',
+        'tokio': '#d62728'
+    }
 
+    for row, protocol in enumerate(protocols, 1):
+        protocol_data = df[df['protocol'] == protocol].copy()
+
+        if len(protocol_data) == 0:
+            continue
+
+        # Sort by interval for consistent x-axis ordering
+        interval_order = protocol_data.sort_values('interval', ascending=False)['interval_label'].unique()
+
+        for col, percentile in enumerate(percentiles, 1):
+            # Add traces for each backend
+            for backend in protocol_data['backend'].unique():
+                backend_data = protocol_data[protocol_data['backend'] == backend].copy()
+                backend_data = backend_data.sort_values('interval', ascending=False)
+
+                fig.add_trace(
+                    go.Scatter(
+                        x=backend_data['interval_label'],
+                        y=backend_data[f'{percentile}_us'],
+                        mode='lines+markers',
+                        name=backend,
+                        line=dict(color=colors.get(backend, '#000000')),
+                        showlegend=(row == 1 and col == 1),  # Only show legend once
+                        legendgroup=backend  # Group legend items by backend
+                    ),
+                    row=row, col=col
+                )
+
+            # Update subplot axes
+            fig.update_xaxes(
+                categoryorder='array',
+                categoryarray=interval_order,
+                tickangle=-45,
+                row=row, col=col
+            )
+            fig.update_yaxes(type="log", row=row, col=col)
+
+    # Update layout
+    payload_size = df['payload'].iloc[0] if len(df) > 0 else 64
     fig.update_layout(
-        yaxis_type="log",
-        xaxis_tickangle=-45
+        title_text=f'RTT Latency Comparison - {payload_size} bytes payload (μs)',
+        title_x=0.5,
+        # height='100vh',
+        # width='100vw',
+        showlegend=True,
+        legend=dict(
+            orientation="h",
+            yanchor="bottom",
+            y=1.02,
+            xanchor="right",
+            x=1
+        )
     )
 
     # Save as HTML
-    output_path = Path('_img') / f"{output_file}.html"
-    output_path.parent.mkdir(exist_ok=True)
-
+    output_path = "_rtt_comparison.html"
     fig.write_html(str(output_path))
-    print(f"Plot saved to: {output_path}")
+    print(f"Combined plot saved to: {output_path}")
 
-    # Print the median values as markdown table using pandas DataFrame
-    print(f"\n## P50 (Median) RTT values for {payload_size} bytes payload (μs)\n")
-
-    # Create a pivot table for better organization
-    pivot_data = p50_data.pivot(index='rate_label', columns='framework', values='value_microseconds')
-
-    # Reorder rows by rate (highest frequency first)
-    pivot_data = pivot_data.reindex(rate_order)
-
-    # Round to 2 decimal places
-    pivot_data = pivot_data.round(2)
-
-    # Use pandas built-in to_markdown with tabulate
-    print(pivot_data.to_markdown(tablefmt='pipe', floatfmt='.2f'))
+    return fig
 
 def main():
-    parser = argparse.ArgumentParser(description='Simple RTT comparison plot')
-    parser.add_argument('-d', '--data', help='Directory containing CSV files', required=True)
-    parser.add_argument('-o', '--output', help='Output filename (without extension)', default='rtt_comparison')
+    parser = argparse.ArgumentParser(description='Create combined plot with 6 subplots for [tcp, udp] x [p05, p50, p95] percentiles')
+    parser.add_argument('-f', '--file', help='CSV file with percentile data', required=True)
 
     args = parser.parse_args()
 
-    print(f"Reading CSV files from: {args.data}")
+    print(f"Reading CSV file: {args.file}")
 
     # Read and process data
-    df = read_csv_files(args.data)
-    print(f"Loaded {len(df)} total samples")
+    df = read_csv_files(args.file)
+    print(f"Loaded {len(df)} rows")
 
-    # Filter for RTT and TCP only
-    df = df[(df['test'] == 'rtt') & (df['transport'] == 'tcp')]
-    print(f"Filtered to {len(df)} RTT TCP samples")
+    # Convert nanoseconds to microseconds
+    df = convert_to_microseconds(df)
 
-    # Convert to seconds
-    df = convert_to_seconds(df)
+    # Add interval labels
+    df['interval_label'] = df['interval'].apply(interval_to_label)
 
-    # Compute P50 for each framework and rate
-    p50_data = compute_p50_by_framework_and_rate(df)
+    # Create combined plot with 6 subplots
+    print("Creating combined plot with 6 subplots...")
+    create_combined_plot(df)
 
-    # Create and save plot
-    create_comparison_plot(p50_data, args.output)
+    print("Created 1 combined plot with 6 subplots")
 
 if __name__ == '__main__':
     main()
