@@ -1,7 +1,8 @@
 # Rust Network Framework Latency Evaluation
 
-This test is adapted from this [blog](https://zenoh.io/blog/2022-04-14-rust-async-eval/).
+This test is adapted from this [blog](https://zenoh.io/blog/2022-04-14-rust-async-eval/) and served as the supplemenetary material to this post [Day 12: Zenoh 的 非同步 Runtime 抉擇之路 ](https://ithelp.ithome.com.tw/articles/10381523).
 It compares the latency of `std`, `async-std`, `tokio`, and `smol` across both TCP and UDP protocols.
+
 
 ## How to run
 
