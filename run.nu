@@ -23,7 +23,13 @@ let udp_local = "127.0.0.1:9999"
 let net_benchmark = "./target/release/net-benchmark"
 
 # Test more frameworks
-let frameworks = ["std", "async-std", "tokio", "smol"]
+let frameworks = [
+    "std",
+    "async-std",
+    "tokio",
+    "tokio-tp",
+    "smol"
+]
 
 def cleanup [] {
     try {

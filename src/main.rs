@@ -628,17 +628,83 @@ fn main() {
 
     match args.backend.as_str() {
         "tokio" => run_tokio(args, flag),
+        "tokio-tp" => run_tokio_tp(args, flag),
         "async-std" => run_async_std(args, flag),
         "smol" => run_smol(args, flag),
         "std" => run_std(args, flag),
         _ => {
             eprintln!(
-                "Invalid backend: {}. Use one of: tokio, async-std, smol, std",
+                "Invalid backend: {}. Use one of: tokio, tokio-tp, async-std, smol, std",
                 args.backend
             );
             std::process::exit(1);
         }
     }
+}
+
+
+fn run_tokio_tp(args: Args, flag: Arc<AtomicBool>) {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .priority(thread_priority::ThreadPriority::Max)
+        .build()
+        .unwrap()
+        .block_on(async move {
+            match (&args.mode, &args.protocol) {
+                (Mode::Pong, Protocol::Tcp) => {
+                    tokio_impl::tcp_pong(args.address, args.size).await.unwrap();
+                }
+                (Mode::Pong, Protocol::Udp) => {
+                    tokio_impl::udp_pong(args.address, args.size).await.unwrap();
+                }
+                (Mode::Ping, Protocol::Tcp) => {
+                    let duration = args.duration;
+                    let interval = args.interval;
+
+                    // Start timer task
+                    let timer_flag = flag.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(Duration::from_secs(duration)).await;
+                        timer_flag.store(false, Relaxed);
+                    });
+
+                    tokio_impl::tcp_ping(
+                        args.address,
+                        args.size,
+                        interval,
+                        args.csv,
+                        flag,
+                        &args.backend,
+                    )
+                    .await
+                    .unwrap();
+                }
+                (Mode::Ping, Protocol::Udp) => {
+                    let duration = args.duration;
+                    let interval = args.interval;
+                    let local = args.local.unwrap();
+
+                    // Start timer task
+                    let timer_flag = flag.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(Duration::from_secs(duration)).await;
+                        timer_flag.store(false, Relaxed);
+                    });
+
+                    tokio_impl::udp_ping(
+                        args.address,
+                        local,
+                        args.size,
+                        interval,
+                        args.csv,
+                        flag,
+                        &args.backend,
+                    )
+                    .await
+                    .unwrap();
+                }
+            }
+        });
 }
 
 fn run_tokio(args: Args, flag: Arc<AtomicBool>) {
